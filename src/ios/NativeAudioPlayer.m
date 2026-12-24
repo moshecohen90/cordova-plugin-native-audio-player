@@ -868,7 +868,9 @@ static void napTestCommandCallback(CFNotificationCenterRef center, void *observe
 - (void)finalizeSynthJobIfQuiet:(NAPSynthJob *)job utterance:(AVSpeechUtterance *)utterance {
     long long frames = job.frames;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kNapSynthQuietSeconds * NSEC_PER_SEC), self.synthQueue, ^{
+        if (job.finished) { return; }
         if (job.frames == frames) { [self finalizeSynthJob:job utterance:utterance]; }
+        else { [self finalizeSynthJobIfQuiet:job utterance:utterance]; }
     });
 }
 
@@ -876,6 +878,7 @@ static void napTestCommandCallback(CFNotificationCenterRef center, void *observe
     if (job.finished) { return; }
     job.finished = YES;
     job.file = nil;
+    [self.synthJobs removeObjectForKey:utterance];
     double durationMs = job.sampleRate > 0 ? job.frames / job.sampleRate * 1000.0 : 0;
     if (durationMs <= 0) {
         [[NSFileManager defaultManager] removeItemAtPath:job.cafPath error:nil];
@@ -888,7 +891,6 @@ static void napTestCommandCallback(CFNotificationCenterRef center, void *observe
     NSDictionary *sidecar = @{ @"durationMs": @(durationMs), @"wordTimestamps": [job.timestamps copy], @"whole": @(job.spokenToEnd) };
     NSData *d = [NSJSONSerialization dataWithJSONObject:sidecar options:0 error:nil];
     [d writeToFile:job.sidecarPath atomically:YES];
-    [self.synthJobs removeObjectForKey:utterance];
     [self.commandDelegate sendPluginResult:[CDVPluginResult resultWithStatus:CDVCommandStatus_OK messageAsDictionary:result]
                                 callbackId:job.callbackId];
 }
