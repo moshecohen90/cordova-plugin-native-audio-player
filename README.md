@@ -100,6 +100,11 @@ NativeAudioPlayer.synthesizeToFile({
   end auto-resumes when the system allows it. JS needs zero recovery logic.
 - `clipEndMs` clipping exists because some generated/VBR MP3s report wrong durations
   or carry silent tails; clipping ends the item exactly where you say, natively.
+- Android freezes a WebView about a minute after it is hidden, and a frozen page cannot append to the queue. While the
+  player reads in the background the plugin tells the page it is visible, so `document.hidden` stays false then; use
+  Cordova's `pause` / `resume` to know that the app is in the background.
+- While the player reads or waits for the next item it holds Media3's wake lock (CPU and Wi-Fi), so the page can prepare
+  items with the screen off; nothing is held while paused or stopped.
 - Debug builds log structured `[AUD]`/`AUD` markers (events, transitions, a 15s
   heartbeat) to the native log for automated device testing. Release builds do not.
 

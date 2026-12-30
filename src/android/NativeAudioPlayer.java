@@ -12,6 +12,7 @@ import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
 import android.text.TextUtils;
 import android.util.Log;
+import android.view.View;
 
 import androidx.annotation.OptIn;
 import androidx.media3.common.MediaItem;
@@ -67,6 +68,12 @@ public class NativeAudioPlayer extends CordovaPlugin {
   private int lastPlayWhenReadyReason = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST;
   private boolean notificationPermissionRequested;
   private boolean audit;
+  private boolean inBackground;
+  private boolean pageHeldAwake;
+  private final Runnable enterBackground = () -> {
+    inBackground = true;
+    syncPageAwake();
+  };
 
   private TextToSpeech tts;
   private boolean ttsReady;
@@ -123,6 +130,41 @@ public class NativeAudioPlayer extends CordovaPlugin {
       default:
         return false;
     }
+  }
+
+  // ---- the page in the background ----
+
+  @Override
+  public void onStop() {
+    // The window tells the page it is hidden only after this callback.
+    main.postDelayed(enterBackground, 1000);
+  }
+
+  @Override
+  public void onStart() {
+    main.removeCallbacks(enterBackground);
+    inBackground = false;
+    syncPageAwake();
+  }
+
+  /**
+   * WebView freezes a page a minute after it is hidden unless the page itself makes the sound, and a frozen page
+   * prepares no more items. While the player reads, the page is told it is visible; told again at every item, because
+   * a lock screen that comes up later hides the window once more.
+   */
+  private void syncPageAwake() {
+    boolean hold = inBackground && isReading();
+    if (!hold && !pageHeldAwake) return;
+    if (audit && hold != pageHeldAwake) Log.i(AUDIT_TAG, "page " + (hold ? "held awake" : "let go"));
+    pageHeldAwake = hold;
+    View page = webView.getView();
+    page.dispatchWindowVisibilityChanged(hold ? View.VISIBLE : page.getWindowVisibility());
+  }
+
+  private boolean isReading() {
+    if (controller == null || !controller.getPlayWhenReady()) return false;
+    int state = controller.getPlaybackState();
+    return state == Player.STATE_READY || state == Player.STATE_BUFFERING;
   }
 
   // ---- controller lifecycle ----
@@ -293,6 +335,7 @@ public class NativeAudioPlayer extends CordovaPlugin {
         emit("ended", new JSONObject());
       }
       maybeEmitState();
+      syncPageAwake();
     }
 
     @Override
@@ -304,11 +347,13 @@ public class NativeAudioPlayer extends CordovaPlugin {
     public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
       lastPlayWhenReadyReason = reason;
       maybeEmitState();
+      syncPageAwake();
     }
 
     @Override
     public void onMediaItemTransition(MediaItem item, int reason) {
       if (controller == null || item == null) return;
+      syncPageAwake();
       JSONObject o = new JSONObject();
       try {
         o.put("index", controller.getCurrentMediaItemIndex());
