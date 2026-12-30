@@ -1,12 +1,14 @@
 package com.moshecohen.nativeaudio;
 
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.speech.tts.Voice;
@@ -54,6 +56,7 @@ import java.util.Set;
 @OptIn(markerClass = UnstableApi.class)
 public class NativeAudioPlayer extends CordovaPlugin {
   private static final String AUDIT_TAG = "AUD";
+  private static final long NEXT_QUEUE_WAIT_MS = 30_000;
   private static final String POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
 
   private MediaController controller;
@@ -70,6 +73,7 @@ public class NativeAudioPlayer extends CordovaPlugin {
   private boolean audit;
   private boolean inBackground;
   private boolean pageHeldAwake;
+  private PowerManager.WakeLock nextQueueWait;
   private final Runnable enterBackground = () -> {
     inBackground = true;
     syncPageAwake();
@@ -84,6 +88,9 @@ public class NativeAudioPlayer extends CordovaPlugin {
   @Override
   protected void pluginInitialize() {
     audit = (cordova.getContext().getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    PowerManager power = (PowerManager) cordova.getContext().getSystemService(Context.POWER_SERVICE);
+    nextQueueWait = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NativeAudio:nextQueue");
+    nextQueueWait.setReferenceCounted(false);
   }
 
   @Override
@@ -148,15 +155,18 @@ public class NativeAudioPlayer extends CordovaPlugin {
   }
 
   /**
-   * WebView freezes a page a minute after it is hidden unless the page itself makes the sound, and a frozen page
-   * prepares no more items. While the player reads, the page is told it is visible; told again at every item, because
-   * a lock screen that comes up later hides the window once more.
+   * WebView freezes a page a minute after it is hidden, and a frozen page prepares no more items. Told again at every
+   * item, because a lock screen that comes up later hides the window once more.
    */
   private void syncPageAwake() {
     boolean hold = inBackground && isReading();
     if (!hold && !pageHeldAwake) return;
     if (audit && hold != pageHeldAwake) Log.i(AUDIT_TAG, "page " + (hold ? "held awake" : "let go"));
     pageHeldAwake = hold;
+    // The player drops its own wake lock when it fails or runs dry, and the page still has to prepare what comes next.
+    if (!hold && inBackground && controller != null && controller.getPlayWhenReady()) {
+      nextQueueWait.acquire(NEXT_QUEUE_WAIT_MS);
+    }
     View page = webView.getView();
     page.dispatchWindowVisibilityChanged(hold ? View.VISIBLE : page.getWindowVisibility());
   }

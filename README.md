@@ -103,8 +103,9 @@ NativeAudioPlayer.synthesizeToFile({
 - Android freezes a WebView about a minute after it is hidden, and a frozen page cannot append to the queue. While the
   player reads in the background the plugin tells the page it is visible, so `document.hidden` stays false then; use
   Cordova's `pause` / `resume` to know that the app is in the background.
-- While the player reads or waits for the next item it holds Media3's wake lock (CPU and Wi-Fi), so the page can prepare
-  items with the screen off; nothing is held while paused or stopped.
+- While the player reads or loads a queued item it holds Media3's wake lock (CPU and Wi-Fi), so the page can prepare
+  items with the screen off. When it fails or reaches the end of the queue in the background, the CPU stays awake for up
+  to 30 seconds more, enough for the page to send the next queue. Nothing is held while paused or stopped.
 - Debug builds log structured `[AUD]`/`AUD` markers (events, transitions, a 15s
   heartbeat) to the native log for automated device testing. Release builds do not.
 
