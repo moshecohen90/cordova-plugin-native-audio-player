@@ -17,6 +17,7 @@ static void *kAbsIndexKey = &kAbsIndexKey;
 static void *kCurrentItemCtx = &kCurrentItemCtx;
 static void *kTimeControlCtx = &kTimeControlCtx;
 static void *kItemStatusCtx = &kItemStatusCtx;
+static const int64_t kNapSynthQuietSeconds = 5;
 
 static BOOL napAudit(void) {
 #ifdef DEBUG
@@ -36,6 +37,7 @@ static BOOL napAudit(void) {
 @property (nonatomic, copy) NSString *cafPath;
 @property (nonatomic, copy) NSString *sidecarPath;
 @property (nonatomic) BOOL finished;
+@property (nonatomic) BOOL spokenToEnd;
 @end
 @implementation NAPSynthJob
 @end
@@ -814,7 +816,7 @@ static void napTestCommandCallback(CFNotificationCenterRef center, void *observe
             if (s == nil || job.finished) { return; }
             AVAudioPCMBuffer *pcm = [buffer isKindOfClass:[AVAudioPCMBuffer class]] ? (AVAudioPCMBuffer *)buffer : nil;
             if (pcm == nil || pcm.frameLength == 0) {
-                [s finalizeSynthJob:job utterance:utterance];
+                [s finalizeSynthJobIfQuiet:job utterance:utterance];
                 return;
             }
             NSError *err = nil;
@@ -849,7 +851,9 @@ static void napTestCommandCallback(CFNotificationCenterRef center, void *observe
 - (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didFinishSpeechUtterance:(AVSpeechUtterance *)utterance {
     dispatch_async(self.synthQueue, ^{
         NAPSynthJob *job = [self.synthJobs objectForKey:utterance];
-        if (job != nil) { [self finalizeSynthJob:job utterance:utterance]; }
+        if (job == nil) { return; }
+        job.spokenToEnd = YES;
+        [self finalizeSynthJob:job utterance:utterance];
     });
 }
 
@@ -860,10 +864,21 @@ static void napTestCommandCallback(CFNotificationCenterRef center, void *observe
     });
 }
 
+// iOS 27.2 sends an empty buffer after every few sentences too, so it ends the file only when nothing follows it.
+- (void)finalizeSynthJobIfQuiet:(NAPSynthJob *)job utterance:(AVSpeechUtterance *)utterance {
+    long long frames = job.frames;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kNapSynthQuietSeconds * NSEC_PER_SEC), self.synthQueue, ^{
+        if (job.finished) { return; }
+        if (job.frames == frames) { [self finalizeSynthJob:job utterance:utterance]; }
+        else { [self finalizeSynthJobIfQuiet:job utterance:utterance]; }
+    });
+}
+
 - (void)finalizeSynthJob:(NAPSynthJob *)job utterance:(AVSpeechUtterance *)utterance {
     if (job.finished) { return; }
     job.finished = YES;
     job.file = nil;
+    [self.synthJobs removeObjectForKey:utterance];
     double durationMs = job.sampleRate > 0 ? job.frames / job.sampleRate * 1000.0 : 0;
     if (durationMs <= 0) {
         [[NSFileManager defaultManager] removeItemAtPath:job.cafPath error:nil];
@@ -873,10 +888,9 @@ static void napTestCommandCallback(CFNotificationCenterRef center, void *observe
     NSDictionary *result = @{ @"fileUrl": [[NSURL fileURLWithPath:job.cafPath] absoluteString],
                               @"durationMs": @(durationMs),
                               @"wordTimestamps": [job.timestamps copy] };
-    NSDictionary *sidecar = @{ @"durationMs": @(durationMs), @"wordTimestamps": [job.timestamps copy] };
+    NSDictionary *sidecar = @{ @"durationMs": @(durationMs), @"wordTimestamps": [job.timestamps copy], @"whole": @(job.spokenToEnd) };
     NSData *d = [NSJSONSerialization dataWithJSONObject:sidecar options:0 error:nil];
     [d writeToFile:job.sidecarPath atomically:YES];
-    [self.synthJobs removeObjectForKey:utterance];
     [self.commandDelegate sendPluginResult:[CDVPluginResult resultWithStatus:CDVCommandStatus_OK messageAsDictionary:result]
                                 callbackId:job.callbackId];
 }
@@ -900,7 +914,8 @@ static void napTestCommandCallback(CFNotificationCenterRef center, void *observe
     if (![fm fileExistsAtPath:sidecarPath] || ![fm fileExistsAtPath:cafPath]) { return nil; }
     NSData *d = [NSData dataWithContentsOfFile:sidecarPath];
     NSDictionary *o = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
-    if (![o isKindOfClass:[NSDictionary class]]) { return nil; }
+    // Without the "whole" mark the file may stop after the first sentences, so it is made again.
+    if (![o isKindOfClass:[NSDictionary class]] || ![o[@"whole"] boolValue]) { return nil; }
     NSMutableDictionary *r = [o mutableCopy];
     r[@"fileUrl"] = [[NSURL fileURLWithPath:cafPath] absoluteString];
     return r;
