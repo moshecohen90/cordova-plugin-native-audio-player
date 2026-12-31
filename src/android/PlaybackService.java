@@ -75,6 +75,8 @@ public class PlaybackService extends MediaSessionService {
                 .build(),
             /* handleAudioFocus= */ true)
         .setHandleAudioBecomingNoisy(true)
+        // While the player waits for the next item nothing else keeps the phone awake to prepare it.
+        .setWakeMode(C.WAKE_MODE_NETWORK)
         .build();
 
     Player versePlayer = new ForwardingPlayer(player) {
